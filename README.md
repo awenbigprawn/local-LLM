@@ -17,6 +17,7 @@
 ```
 local-LLM/
 ├── README.md
+├── LICENSE                    # MIT
 ├── .gitignore                 # 不入库的内容：权重、编译产物、运行记录、个人 PDF
 ├── config.env                 # 所有运行参数（模型路径、端口、上下文、线程、采样）
 ├── requirements.txt           # Python 依赖（固定版本）：prompt_toolkit、pymupdf4llm、trafilatura（装在 .venv/）
@@ -217,13 +218,13 @@ llama.cpp 的服务器原生支持 Anthropic 的 Messages API（`/v1/messages`�
 **工作方式**
 
 - 有文字层的页面由 [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) 转换，能保留标题、列表、表格；超过 20 页时多进程并行（400 页约 11 秒）
-- 没有文字层的页面（扫描件、照片）渲染成图片，交给本地 Qwen3.5 识别，实测每页约 8–12 秒（文字准确，标点自动修正为全角），700 页的纯扫描书约需 1.5–2.5 小时；服务器没开时这些页会留一个占位说明
+- 没有文字层的页面（扫描件、照片）渲染成图片，交给本地模型的视觉能力识别（以下耗时为 Qwen3.5-9B 实测），实测每页约 8–12 秒（文字准确，标点自动修正为全角），700 页的纯扫描书约需 1.5–2.5 小时；服务器没开时这些页会留一个占位说明
 - 每页开头有 `<!-- 第 N 页 -->` 标记，问"第几页说了什么"时模型能对应上
 - 拆分以页为单位：章节从页面中间开始时，那一页会归到新的一章
 - 图片、图表本身不会转进 .md，只保留文字。需要看图时可以在网页界面里直接上传截图
 - 扫描页的识别结果缓存在 `cache/ocr/`，几百页的扫描书中途中断后再运行会从断点继续
 - 所有处理都在本机完成。模型只能看到你用 `/pdf` 交给它的文件，自己没法打开任何文件
-- pymupdf4llm 使用 AGPL-3.0 许可证，个人使用没问题
+- pymupdf4llm 使用 AGPL-3.0 许可证，个人使用没问题（见文末"许可证"）
 
 ## 逐章翻译讲解（学习笔记）
 
@@ -360,3 +361,20 @@ LLAMA_CPP_COMMIT=master scripts/build_llama_cpp.sh   # 试最新版
 ```bash
 scripts/build_llama_cpp.sh
 ```
+
+## 许可证
+
+本仓库的代码和文档使用 [MIT 许可证](LICENSE)。
+
+仓库里不包含任何第三方代码或模型，它们由脚本下载，各自遵循自己的许可证：
+
+| 组件 | 许可证 |
+|---|---|
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT |
+| Qwen4-35B-A3B、Qwen3.5-9B 模型权重 | Apache 2.0 |
+| [PyMuPDF](https://github.com/pymupdf/PyMuPDF) / pymupdf4llm（PDF 处理） | AGPL-3.0 或商业许可 |
+| [trafilatura](https://github.com/adbar/trafilatura) | Apache 2.0 |
+| [prompt_toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit) | BSD-3-Clause |
+| [SearXNG](https://github.com/searxng/searxng)（单独的 Docker 容器） | AGPL-3.0 |
+
+自己使用不受影响。如果要把整个项目打包分发，或者做成网络服务给别人用，PDF 相关部分需要遵守 AGPL-3.0：`pdf2md.py` 直接使用 PyMuPDF，`library.py`、`chat.py`、`study_notes.py`、`mcp_server.py` 通过它间接使用。Claude Code 不包含在本仓库里，需要自己安装，并遵守 Anthropic 的使用条款。
