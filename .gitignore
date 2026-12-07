@@ -1,0 +1,19 @@
+# Downloaded or built: recreate with the scripts (see README "从零开始").
+#   models/  scripts/download_model.sh   (pinned Hugging Face revision + sha256)
+#   vendor/  scripts/build_llama_cpp.sh  (pinned llama.cpp commit)
+#   .venv/   pip install -r requirements.txt
+models/
+vendor/
+.venv/
+__pycache__/
+
+# Generated at run time. services/ holds the SearXNG settings and the Claude Code
+# config + chat history of claude-local.sh.
+logs/
+cache/
+notes/
+services/
+
+# Personal: your own PDFs and local tool permissions.
+library/
+.claude/settings.local.json

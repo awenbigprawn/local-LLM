@@ -1,0 +1,7 @@
+# Python packages for chat.py / pdf2md.py / study_notes.py (install into .venv/).
+# Exact versions this setup was tested with (Python 3.12, 2026-12-07).
+prompt_toolkit==3.0.53
+pymupdf4llm==2.2    # PDF -> Markdown (AGPL-3.0); pulls in pymupdf
+pymupdf==2.2
+pymupdf_layout==2.2
+trafilatura==2.4.0  # web page -> text
