@@ -253,6 +253,49 @@ def clean(text):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+# Running header: the first line of a page, e.g. "**46 CHAPTER 3** Multidimensional grids
+# and data", "**3.4** Matrix multiplication **63**", "References **63**".
+_RUNNING_HEAD = re.compile(r"^(\*\*\d+ CHAPTER \d+\*\*.*|\*\*\d+\.\d+\*\* [^#]*|[^#|<\n]{1,80} \*\*\d+\*\*)\s*$")
+_SENTENCE_END = tuple(".!?:;\"'”’)]】。！？：；）")
+
+
+def _paragraphs(text):
+    return [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+
+
+def _is_prose(par):
+    return par.lstrip()[:1].isalpha() and not par.lstrip().startswith(("FIGURE", "TABLE"))
+
+
+def prepare_pages(texts):
+    """Clean every page and undo page breaks inside sentences.
+
+    A sentence that runs over a page break has the next page's running header, and often a
+    figure and its caption, between its two halves; translated in that order the notes read
+    "...当有 [header] [figure caption] 更多工作时..." So: drop the running header, and move the
+    rest of the sentence (the first paragraph of the next page that starts in lower case,
+    when only figures/captions come before it) back to the end of the previous page."""
+    pages = {}
+    for p in sorted(texts):
+        lines = clean(texts[p]).split("\n")
+        if lines and _RUNNING_HEAD.match(lines[0].strip()):
+            lines = lines[1:]
+        pages[p] = _paragraphs("\n".join(lines))
+    for p in sorted(pages):
+        prev, cur = pages.get(p - 1), pages[p]
+        if not prev or not cur or not _is_prose(prev[-1]) or prev[-1].rstrip().endswith(_SENTENCE_END):
+            continue
+        for i, par in enumerate(cur):
+            s = par.lstrip()
+            if s[:1].islower():
+                prev[-1] = prev[-1].rstrip() + " " + s
+                del cur[i]
+                break
+            if _is_prose(par) and len(par) > 200:  # a real paragraph first: not a continuation
+                break
+    return {p: "\n\n".join(pars) for p, pars in pages.items()}
+
+
 _NOT_CONTENT = re.compile(r"^(Title of Book|Front Matter|Half Title|Title Page|Copyright|Dedication|"
                           r"(Table of )?Contents|Index|目录|版权|索引)\b", re.I)
 
@@ -267,7 +310,7 @@ class Notes:
     def __init__(self, pdf, index, url, mode, parallel, out_dir, force):
         self.pdf, self.index, self.url, self.mode = pdf, index, url, mode
         self.parallel, self.out_dir, self.force = parallel, out_dir, force
-        self.texts = library.book_page_texts(index["dir"])
+        self.texts = prepare_pages(library.book_page_texts(index["dir"]))
         self.model = server_model(url)
         key = hashlib.sha1(str(pdf).encode()).hexdigest()[:8]
         self.cache = CACHE_DIR / pdf2md._safe_name(self.model, 40) / f"{pdf.stem[:40]}-{key}"
@@ -311,7 +354,7 @@ class Notes:
     def source(self, pages):
         parts = []
         for p in pages:
-            parts.append(clean(self.texts[p]))
+            parts.append(self.texts[p])
             parts += [f"【图中代码】\n```\n{c}\n```" for c in self.code.get(p, [])]
         return "\n\n".join(parts)
 
