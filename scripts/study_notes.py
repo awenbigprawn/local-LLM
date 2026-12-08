@@ -167,6 +167,8 @@ def complete(url, prompt):
                 m = _LOOP.search(text[-1500:])
                 if m:
                     return text[:len(text) - len(m.group(0))].strip(), "repeat"
+    if finish is None:  # stream cut off (server stopped mid-answer): don't cache half a piece
+        raise ConnectionError("llama-server closed the stream before the answer was finished")
     return text.strip(), finish
 
 
@@ -460,6 +462,10 @@ def main():
     except KeyboardInterrupt:
         print("\n已中断。已完成的部分都已缓存，再次运行同样的命令会从断点继续。", file=sys.stderr)
         sys.exit(130)
+    except (urllib.error.URLError, ConnectionError) as e:
+        print(f"\n和 llama-server 的连接断了（{e}），可能是服务器被关掉了。"
+              "已完成的部分都已缓存，再次运行同样的命令会从断点继续。", file=sys.stderr)
+        sys.exit(1)
     finally:
         if server:
             server.terminate()
