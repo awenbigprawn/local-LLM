@@ -43,12 +43,20 @@ DEFAULT_URL = "http://127.0.0.1:8080"
 CHUNK_TOKENS = 2500      # source text per request: small pieces keep a small model faithful
 MAX_OUTPUT = 8192
 OUTPUT_TOK_PER_S = 30    # for the time estimate (Qwen3.5-9B ~35, Qwen4-35B-A3B ~30 on this laptop)
-PROMPT_VERSION = "3"     # bump to invalidate cached pieces after changing the prompts
+PROMPT_VERSION = "4"     # bump to invalidate cached pieces after changing the prompts
 MIN_SUMMARY_TOKENS = 2000  # no chapter guide for shorter parts
 FIGURE_DPI = 220         # 150 dpi already made the vision model misread "&" as "& ~"
 _PART = re.compile(r"（第 \d+/\d+ 部分）$")
 
 SYSTEM = "你是一位严谨的技术书籍译者，也是一位耐心的老师。你只依据给你的原文工作，不编造原文没有的内容。"
+
+# In every prompt that writes Chinese: without it the model left words like "simply" or
+# "virtually" untranslated mid-sentence.
+NO_ENGLISH = "- 中文句子里不要夹带英文单词。只有这几种可以保留英文：术语后面括号里的原文、代码、变量名和函数名、产品或专有名词。像 simply、virtually、potentially、readily 这样的普通英文词，一律译成中文。"
+# Added when the book has a glossary file: without one the model mixed variants of a
+# term across chapters (阿达尔定律 / 阿姆达尔定律, 障碍同步 / 屏障同步 / 栅栏同步).
+GLOSSARY = "- 原文出现下列术语时，统一用这些译名，全书前后一致：{}。"
+GLOSSARY_SUFFIX = ".glossary.txt"   # library/书.pdf -> library/书.glossary.txt, used if present
 
 TRANSLATE = """下面是《{book}》「{chapter}」中 PDF 第 {pages} 页的原文（从 PDF 提取，可能带有页眉、页码等排版残留）。
 
@@ -59,6 +67,7 @@ TRANSLATE = """下面是《{book}》「{chapter}」中 PDF 第 {pages} 页的原
 - 保留原文的 Markdown 结构（标题、列表、表格、粗体）。
 - 代码块、公式、变量名、函数名原样保留，不要翻译代码。
 - 专业术语第一次出现时在括号里附上英文，例如：线程束（warp）、共享内存（shared memory）。
+{terms}
 - 图片看不到；图注（Figure x.x ...）照常翻译。
 - 标有【图中代码】的代码块是从书中插图识别出来的：译文里不要重复这些代码，讲解时可以引用并解释其中的关键行（带行号的可以用行号指代）。
 - 页眉、页脚、单独的页码等排版残留直接略去，但正文的每一段（包括章节开头的引言段落）都要翻译。
@@ -79,6 +88,7 @@ EXPLAIN = """下面是《{book}》「{chapter}」中 PDF 第 {pages} 页的原�
 - 原文中的代码块原样保留，并用中文解释代码的关键行。
 - 标有【图中代码】的代码块是从书中插图识别出来的：笔记里不要重复这些代码，只解释其中的关键行（带行号的可以用行号指代）。
 - 专业术语第一次出现时在括号里附上英文。
+{terms}
 - 只依据原文，不要编造原文没有的数据、结论或例子。
 
 直接输出笔记，不要输出别的内容。
@@ -102,6 +112,8 @@ SUMMARY = """下面是《{book}》「{chapter}」各部分的讲解要点。请�
 **自测题**：
 1. ……
 （3 道，帮助检查是否理解了本章；不需要给答案）
+
+{terms}
 
 只依据下面的内容，不要编造。
 
@@ -314,9 +326,10 @@ def page_label(pages):
 # ---------------------------------------------------------------- one chapter
 
 class Notes:
-    def __init__(self, pdf, index, url, mode, parallel, out_dir, force):
+    def __init__(self, pdf, index, url, mode, parallel, out_dir, force, glossary):
         self.pdf, self.index, self.url, self.mode = pdf, index, url, mode
         self.parallel, self.out_dir, self.force = parallel, out_dir, force
+        self.terms = NO_ENGLISH + ("\n" + GLOSSARY.format("；".join(glossary)) if glossary else "")
         self.texts = prepare_pages(library.book_page_texts(index["dir"]))
         self.model = server_model(url)
         key = hashlib.sha1(str(pdf).encode()).hexdigest()[:8]
@@ -370,7 +383,7 @@ class Notes:
         source = self.source(pages)
         template = TRANSLATE if self.mode == "translate" else EXPLAIN
         prompt = template.format(book=self.pdf.stem, chapter=chapter["short"],
-                                 pages=page_label(pages), text=source)
+                                 pages=page_label(pages), terms=self.terms, text=source)
         r = self._cached_call(self.mode, prompt)
         if r["finish"] == "length" and len(pages) > 1:
             half = len(pages) // 2
@@ -408,7 +421,7 @@ class Notes:
         # pad it with generic talk about the whole book, so short parts get none.
         if self.mode == "translate" and notes and chapter["tokens"] >= MIN_SUMMARY_TOKENS:
             summary = self._cached_call("summary", SUMMARY.format(
-                book=self.pdf.stem, chapter=chapter["short"], text=notes))["text"]
+                book=self.pdf.stem, chapter=chapter["short"], terms=self.terms, text=notes))["text"]
 
         lines = [f"# {chapter['short']}", "",
                  f"> 来源：{self.pdf.name}，PDF 第 {page_label(pages)} 页。"
@@ -451,6 +464,18 @@ def resolve_pdf(arg):
     sys.exit(f"找不到 PDF：{arg}")
 
 
+def load_glossary(pdf, arg):
+    """Terms from --glossary, else from <book>.glossary.txt next to the PDF if there is one.
+    One term per line, e.g. "warp → 线程束"; blank lines and lines starting with # are skipped."""
+    path = Path(arg).expanduser() if arg else pdf.with_name(pdf.stem + GLOSSARY_SUFFIX)
+    if not path.is_file():
+        if arg:
+            sys.exit(f"找不到术语表：{arg}")
+        return path, []
+    lines = (l.strip() for l in path.read_text("utf-8").splitlines())
+    return path, [l for l in lines if l and not l.startswith("#")]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pdf")
@@ -461,11 +486,15 @@ def main():
     ap.add_argument("--parallel", type=int, default=2, help="同时处理几段（默认 2；llama-server 有 4 个槽位）")
     ap.add_argument("--out", help="输出文件夹（默认 notes/<书名>/）")
     ap.add_argument("--force", action="store_true", help="忽略缓存，重新生成")
+    ap.add_argument("--glossary", help=f"术语表文件，每行一条，如 warp → 线程束（默认：PDF 旁边的 <书名>{GLOSSARY_SUFFIX}，有就用）")
     ap.add_argument("--url", default=DEFAULT_URL)
     args = ap.parse_args()
 
     pdf = resolve_pdf(args.pdf)
+    glossary_file, glossary = load_glossary(pdf, args.glossary)
     log = lambda msg: print(msg, flush=True)
+    if glossary:
+        log(f"术语表：{glossary_file}（{len(glossary)} 条）")
     listing = args.list or not args.chapters
     server = None if listing else start_server(args.url)
     try:
@@ -492,7 +521,8 @@ def main():
 
         out_dir = Path(args.out) if args.out else NOTES_DIR / pdf2md._safe_name(pdf.stem, 60)
         out_dir.mkdir(parents=True, exist_ok=True)
-        notes = Notes(pdf, index, args.url, args.mode, max(1, args.parallel), out_dir, args.force)
+        notes = Notes(pdf, index, args.url, args.mode, max(1, args.parallel), out_dir, args.force,
+                      glossary)
         written = {}
         index_file = out_dir / "目录.md"
         for f in out_dir.glob("[0-9]*_*.md"):
