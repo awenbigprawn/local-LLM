@@ -368,6 +368,7 @@ scripts/gpu_monitor.py --csv logs/gpu.csv   # 同时把读数存成 CSV，方便
 | `REASONING` | on | 思考模式 `on` / `off` / `auto` |
 | `HOST` | 127.0.0.1 | 改成 `0.0.0.0` 可让局域网访问 |
 | `THREADS` | 20 / 12 | CPU 线程数（按模型设置） |
+| `CPU_CORES` | 0-15 | 只让 llama-server 在这些 CPU 核上运行（`taskset -c` 的写法），置空则由系统调度。适合有性能核和能效核的 CPU。比如 i7-12850HX 上 0-15 是性能核、16-23 是能效核，不绑定时负责调度 GPU 的线程常被放到能效核上，绑定后生成快约 15%。哪些是性能核可以看 `lscpu -e` 的 MAXMHZ 列 |
 | `MMPROJ_FILE` | mmproj-F16.gguf | 置空可关闭视觉，省约 0.9 GB 显存 |
 | `LIBRARY_DIRS` | library | 模型可以自己查阅的 PDF 文件夹，冒号分隔 |
 | `WEB_MODE` | ask | 联网搜索：`ask` 每次询问 / `on` 不询问 / `off` 关闭 |

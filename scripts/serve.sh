@@ -13,6 +13,8 @@ cd "$ROOT"
 source config.env
 
 BIN="vendor/llama.cpp/build/bin/llama-server"
+launch=()   # CPU_CORES in config.env: pin the server (and, with --router, the models it starts)
+if [ -n "${CPU_CORES:-}" ]; then launch=(taskset -c "$CPU_CORES"); fi
 [ -x "$BIN" ] || { echo "llama-server not found; run scripts/build_llama_cpp.sh first" >&2; exit 1; }
 
 # llama-server arguments for the model config.env selected, one per line.
@@ -63,9 +65,9 @@ if [ "${1:-}" = "--router" ]; then
         done
     } > "$preset"
     grep -q '^\[' "$preset" || { echo "No model downloaded; run scripts/download_model.sh" >&2; exit 1; }
-    exec "$BIN" --models-preset "$preset" --models-max 1 --host "$HOST" --port "$PORT" "$@"
+    exec "${launch[@]}" "$BIN" --models-preset "$preset" --models-max 1 --host "$HOST" --port "$PORT" "$@"
 fi
 
 [ -f "$MODEL_FILE" ] || { echo "Model not found; run scripts/download_model.sh $MODEL first" >&2; exit 1; }
 mapfile -t args < <(model_args)
-exec "$BIN" "${args[@]}" --alias "$MODEL_NAME" --host "$HOST" --port "$PORT" "$@"
+exec "${launch[@]}" "$BIN" "${args[@]}" --alias "$MODEL_NAME" --host "$HOST" --port "$PORT" "$@"
