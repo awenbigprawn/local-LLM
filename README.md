@@ -36,7 +36,8 @@ local-LLM/
 │   ├── library.py             # 模型可调用的只读 PDF 工具（列出/打开/搜索/阅读）
 │   ├── web.py                 # 模型可调用的联网工具（web_search、fetch_page）
 │   ├── searxng.sh             # 启动/停止本机的 SearXNG 搜索服务（Docker）
-│   └── test_api.sh            # 向服务器发一条测试请求
+│   ├── test_api.sh            # 向服务器发一条测试请求
+│   └── gpu_monitor.py         # 在终端里看 GPU 利用率、显存带宽、功耗随时间的曲线
 ├── models/<模型名>/           # 模型权重：qwen4-35b-a3b/、qwen3.5-9b/（不入库）
 ├── library/                   # 默认资料库文件夹：放进来的 PDF 模型可以自己查阅（不入库）
 ├── notes/                     # study_notes.py 生成的学习笔记（不入库）
@@ -337,6 +338,24 @@ Google 官方的搜索 API（Custom Search JSON API）从 2026-01-20 起不再�
 - 搜索引擎偶尔会对 SearXNG 弹验证码（测试中 DuckDuckGo 出现过），这时该引擎的结果会暂时缺失，其他引擎照常
 - 需要 JavaScript 才能显示内容的网页、需要登录的网页读不到正文
 - 模型有时会绕路，多搜几次才找到答案。一次"搜索 + 读网页"通常 10–40 秒
+
+## 观察 GPU
+
+```bash
+scripts/gpu_monitor.py                 # 每秒刷新，Ctrl+C 退出
+scripts/gpu_monitor.py --interval 0.5  # 刷新更快
+scripts/gpu_monitor.py --csv logs/gpu.csv   # 同时把读数存成 CSV，方便以后画图
+```
+
+终端里显示三条随时间变化的曲线（最右边是现在），下面是功耗、SM 频率、温度、显存，以及正在用 GPU 的进程。
+它只读取驱动本来就在统计的数据（NVML），不在 GPU 上跑任何东西，自己以低优先级运行，CPU 占用约 1%，不会拖慢正在跑的模型。
+
+怎么读这些数字：
+
+- **GPU 利用率**：有核函数在运行的时间占比。100% 不代表所有 SM 都在忙，一个只用到少数 SM 的小核函数也算 100%
+- **显存带宽占用**：显存控制器忙碌的时间占比
+- **功耗**：占功耗上限的百分比，最能反映芯片实际有多少在干活。这块笔记本卡上限 55 W，跑 Qwen4 时常年顶在上限，SM 频率会因此从 1815 MHz 降到 1500 MHz 左右
+- **有多少 SM 忙、多少闲**：这块卡（RTX A3000，32 个 SM）的驱动不提供。只有 Hopper 及更新的显卡（GPM 指标）或装了 DCGM 的数据中心卡能查；用 Nsight Compute 等性能分析工具能看到，但它们会大幅拖慢被测程序
 
 ## 调参
 
