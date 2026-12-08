@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch the GPU in the terminal: utilization, memory bandwidth and power as curves over time.
+"""Watch the GPU in the terminal: utilization, memory activity, PCIe traffic and power as curves.
 
 Usage: scripts/gpu_monitor.py [--interval 1] [--gpu 0] [--csv FILE]      (Ctrl+C to quit)
 
@@ -10,8 +10,11 @@ priority and asks the driver once per interval.
 What the numbers mean (they are easy to misread):
   GPU 利用率   share of the time in which at least one kernel was running. 100% does NOT mean
               every SM is busy: one small kernel on 1 of the SMs also counts as 100%.
-  显存带宽     share of the time the memory controller was reading/writing. LLM token
-              generation is limited by this, not by compute.
+  显存忙碌     share of the time the memory controller was reading/writing. A duty cycle, not
+              bytes per second / peak bandwidth: 30% does not mean 70% of the bandwidth is free.
+  PCIe        host -> GPU traffic (GB/s, and % of what the current link can carry). With MoE
+              experts kept in RAM (--n-cpu-moe), this is where they are uploaded to the GPU.
+              The driver measures it over 20 ms per reading, so it is jumpy.
   功耗         power draw / power limit. The best cheap hint of how much of the chip is
               actually working: busy SMs draw power, idle ones barely do.
 How many SMs are busy right now is not reported for this GPU: the driver only has that
@@ -132,6 +135,23 @@ def sm_count(index):
         return None
 
 
+PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}  # per lane, per direction
+
+
+def pcie(h):
+    """(GB/s host->GPU, GB/s GPU->host, link generation, link width). The driver samples 20 ms
+    per call (blocking), so take two host->GPU readings for a steadier value. A laptop GPU
+    slows its link down when idle, so the link is read every time."""
+    v = C.c_uint()
+    rx = []
+    for _ in range(2):
+        if nvml.nvmlDeviceGetPcieThroughput(h, 1, C.byref(v)) == 0:   # NVML_PCIE_UTIL_RX_BYTES, KB/s
+            rx.append(v.value / 1e6)
+    tx = v.value / 1e6 if nvml.nvmlDeviceGetPcieThroughput(h, 0, C.byref(v)) == 0 else None
+    return (sum(rx) / len(rx) if rx else None, tx,
+            _uint(nvml.nvmlDeviceGetCurrPcieLinkGeneration, h), _uint(nvml.nvmlDeviceGetCurrPcieLinkWidth, h))
+
+
 # ---------------------------------------------------------------- drawing
 
 BLOCKS = " ▁▂▃▄▅▆▇█"
@@ -142,11 +162,11 @@ def color(v):
     return "\033[32m" if v < 50 else "\033[33m" if v < 85 else "\033[31m"
 
 
-def chart(title, values, height, width, now):
+def chart(title, values, height, width, now, now_text=None):
     """A bar chart of percentages, newest on the right, one column per interval."""
     vals = list(values)[-width:]
     vals = [None] * (width - len(vals)) + vals
-    lines = [f"{BOLD}{title}{RESET}  {color(now)}{now:5.1f}%{RESET}"]
+    lines = [f"{BOLD}{title}{RESET}  {color(now)}{now_text or f'{now:5.1f}%'}{RESET}"]
     for row in range(height, 0, -1):
         label = {height: "100", (height + 1) // 2: " 50", 1: "  0"}.get(row, "   ")
         cells = []
@@ -201,7 +221,6 @@ def main():
     nvml.nvmlDeviceGetName(h, name, 96)
     sm = sm_count(args.gpu)
     max_sm_clock = _uint(nvml.nvmlDeviceGetMaxClockInfo, h, 1)          # NVML_CLOCK_SM
-    power_limit = (_uint(nvml.nvmlDeviceGetEnforcedPowerLimit, h) or 0) / 1000
 
     writer = None
     if args.csv:
@@ -209,7 +228,8 @@ def main():
         f = open(args.csv, "a", newline="")
         writer = csv.writer(f)
         if new:
-            writer.writerow(["time", "gpu_util", "mem_util", "power_w", "sm_clock_mhz", "temp_c", "vram_used_gib"])
+            writer.writerow(["time", "gpu_util", "mem_util", "power_w", "sm_clock_mhz", "temp_c", "vram_used_gib",
+                             "pcie_rx_gbps", "pcie_tx_gbps"])
 
     hist = collections.defaultdict(lambda: collections.deque(maxlen=1000))
     last_us = int(time.time() * 1e6) - int(args.interval * 1e6)
@@ -227,32 +247,42 @@ def main():
                 g, m = g or [u.gpu], m or [u.memory]
             gpu, mem = sum(g) / len(g), sum(m) / len(m)
             power = (_uint(nvml.nvmlDeviceGetPowerUsage, h) or 0) / 1000
+            # read every time: laptops move the limit with temperature (e.g. 55 W hot, 90 W cool)
+            power_limit = (_uint(nvml.nvmlDeviceGetEnforcedPowerLimit, h) or 0) / 1000
             power_pct = 100 * power / power_limit if power_limit else 0
             clock = _uint(nvml.nvmlDeviceGetClockInfo, h, 1)
             temp = _uint(nvml.nvmlDeviceGetTemperature, h, 0)
             vram = _Mem()
             nvml.nvmlDeviceGetMemoryInfo(h, C.byref(vram))
             procs = processes(h, last_us)
+            rx, tx, gen, lanes = pcie(h)
+            link = PCIE_LANE_GBPS.get(gen, 0) * (lanes or 0)
+            pcie_pct = 100 * rx / link if rx is not None and link else 0
             last_us = now_us
-            for k, v in (("gpu", gpu), ("mem", mem), ("pwr", power_pct)):
+            for k, v in (("gpu", gpu), ("mem", mem), ("pwr", power_pct), ("pcie", pcie_pct)):
                 hist[k].append(v)
             if writer:
                 writer.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), f"{gpu:.1f}", f"{mem:.1f}",
-                                 f"{power:.1f}", clock, temp, f"{vram.used / 2**30:.2f}"])
+                                 f"{power:.1f}", clock, temp, f"{vram.used / 2**30:.2f}",
+                                 "" if rx is None else f"{rx:.2f}", "" if tx is None else f"{tx:.2f}"])
                 f.flush()
 
             cols, rows = shutil.get_terminal_size((100, 40))
             width = max(10, cols - 6)
-            spare = rows - 14 - min(len(procs), 4)
+            spare = rows - 15 - min(len(procs), 4)
             h_gpu = max(3, min(12, spare // 2))
-            h_small = max(0, min(6, (spare - h_gpu) // 2))
+            h_small = max(0, min(6, (spare - h_gpu) // 3))
             out = [f"{BOLD}{name.value.decode()}{RESET}   " + (
                 f"{sm[0]} 个 SM（{sm[1]} 个 CUDA 核心，计算能力 {sm[2]}）" if sm and sm[1] else
                 f"{sm[0]} 个 SM" if sm else "")]
             out.append(f"{DIM}每格 {args.interval:g} 秒，最右边是现在；Ctrl+C 退出{RESET}")
             out += chart("GPU 利用率（有核函数在跑的时间占比）", hist["gpu"], h_gpu, width, gpu)
             if h_small:
-                out += chart("显存带宽占用", hist["mem"], h_small, width, mem)
+                out += chart("显存忙碌（读写的时间占比，不是带宽占比）", hist["mem"], h_small, width, mem)
+                out += chart(f"PCIe 内存→GPU（Gen{gen} x{lanes}，上限约 {link:.1f} GB/s）", hist["pcie"],
+                             h_small, width, pcie_pct,
+                             None if rx is None else f"{rx:5.2f} GB/s（{pcie_pct:.0f}%）" + (
+                                 "" if tx is None else f"{RESET}{DIM}   反方向 GPU→内存 {tx:.2f} GB/s"))
                 out += chart(f"功耗（占上限 {power_limit:.0f} W）", hist["pwr"], h_small, width, power_pct)
             out.append("")
             out.append(f"功耗 {power:5.1f} W   SM 频率 {clock} / {max_sm_clock} MHz   温度 {temp}°C   "
