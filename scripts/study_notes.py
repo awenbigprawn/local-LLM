@@ -165,7 +165,7 @@ def complete(url, prompt):
             if len(text) - checked >= 200:
                 checked = len(text)
                 m = _LOOP.search(text[-1500:])
-                if m:
+                if m and m.group(1).strip():  # not a run of spaces: code is aligned with those
                     return text[:len(text) - len(m.group(0))].strip(), "repeat"
     if finish is None:  # stream cut off (server stopped mid-answer): don't cache half a piece
         raise ConnectionError("llama-server closed the stream before the answer was finished")
@@ -246,8 +246,15 @@ _LAYOUT_JUNK = [
 ]
 
 
+# Dot leaders with every dot in bold ("**10.1** **Background.** **.** **.** ... 221"), as in the
+# small contents table on the first page of each chapter: the model copies the dots until the
+# repetition check cuts the rest of the piece. Keep the entry, drop the dots.
+_BOLD_DOTS = re.compile(r"(?:\s*\*\*\s*\.\s*\*\*){4,}")
+
+
 def clean(text):
     """Drop layout leftovers that make the model skip the paragraphs around them."""
+    text = _BOLD_DOTS.sub(" ", text)
     for pat in _LAYOUT_JUNK:
         text = pat.sub("", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
