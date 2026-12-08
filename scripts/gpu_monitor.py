@@ -23,10 +23,12 @@ import collections
 import csv
 import ctypes as C
 import os
+import re
 import shutil
 import signal
 import sys
 import time
+import unicodedata
 
 # ---------------------------------------------------------------- NVML (driver) bindings
 
@@ -159,6 +161,25 @@ def chart(title, values, height, width, now):
     return lines
 
 
+_TOKEN = re.compile(r"(\033\[[0-9;?]*[A-Za-z])|(.)", re.S)
+
+
+def fit(line, cols):
+    """Cut a line to `cols` screen columns. Color codes take no room and CJK characters two;
+    cutting by len() would chop colored lines short, or in the middle of a color code."""
+    out, used = [], 0
+    for m in _TOKEN.finditer(line):
+        if m.group(1):
+            out.append(m.group(1))
+            continue
+        w = 2 if unicodedata.east_asian_width(m.group(2)) in "WF" else 1
+        if used + w > cols:
+            break
+        out.append(m.group(2))
+        used += w
+    return "".join(out) + RESET
+
+
 def human(nbytes):
     return f"{nbytes / 2**30:.1f} GiB"
 
@@ -243,7 +264,7 @@ def main():
                 for pid, pname, pmem, psm in procs[:4]:
                     out.append(f"  {pid:>7}  {pname[:20]:20s}  显存 {human(pmem):>9}  "
                                f"{'' if psm is None else f'SM 时间占比 {psm}%'}")
-            sys.stdout.write("\033[H\033[2J" + "\n".join(line[:cols * 4] for line in out[:rows - 1]))
+            sys.stdout.write("\033[H\033[2J" + "\n".join(fit(line, cols) for line in out[:rows - 1]))
             sys.stdout.flush()
             time.sleep(max(0.05, args.interval - (time.time() - t0)))
     except KeyboardInterrupt:
