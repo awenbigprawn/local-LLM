@@ -119,6 +119,30 @@ SUMMARY = """下面是《{book}》「{chapter}」各部分的讲解要点。请�
 
 {text}"""
 
+# Second pass over each finished piece. NO_ENGLISH alone didn't stop the model leaving
+# "virtually" or "simply" in a sentence, and where it did, the sentence was sometimes
+# garbled too ("几乎所有一般都能说， virtually 所有——从那时起，几乎所有…"). Each sentence
+# with an English word between Chinese is sent back with the English it came from; the
+# model decides whether the word is an ordinary one to translate or a name to keep.
+FIX = """下面是一本技术书中文译文里的一句话，里面夹带了英文单词：{words}。
+
+{source}译文：
+{sentence}
+
+请逐个判断这些英文单词：
+- 普通英文词（副词、动词、形容词等，例如 simply、virtually、readily）：译成中文，让句子通顺。
+- 变量名、函数名、代码关键字、术语、产品名或人名：保留原样。
+如果这句话里有说了一半又重来、重复的地方，也对照原文改成一句通顺的话。句子的其他部分不要改动。
+英文原文只是参考，可能包含前后的句子：只改这一句译文，不要把别的句子的内容加进来。
+
+只输出修改后的这一句译文，不要输出别的内容。"""
+_LEAK = re.compile(r"(?<=[一-鿿，。、；：！？])\s?([A-Za-z][a-z]{2,}(?:-[a-z]+)*)\s?"
+                   r"(?=[一-鿿，。、；：！？])")   # all-caps (GPU) and camelCase never match
+_CODE_SPAN = re.compile(r"`[^`\n]*`")
+_KEYWORDS = {"if", "else", "then", "while", "for", "do", "int", "float", "double", "char", "void",
+             "return", "true", "false", "null", "break", "continue", "case", "switch", "struct",
+             "class", "const", "static", "auto", "unsigned", "bool", "sizeof", "main"}
+
 
 # ---------------------------------------------------------------- model calls
 
@@ -336,6 +360,8 @@ class Notes:
         self.cache = CACHE_DIR / pdf2md._safe_name(self.model, 40) / f"{pdf.stem[:40]}-{key}"
         self.cache.mkdir(parents=True, exist_ok=True)
         self.code = {}  # page number -> [code transcribed from figures]
+        self.kept = set()   # English words the model chose to keep (names, terms): not asked again
+        self.fixes = []     # this chapter's FIX outcomes, one per word: "translated" / "kept" / "failed"
 
     def _cached_call(self, kind, prompt):
         h = hashlib.sha1((PROMPT_VERSION + prompt).encode()).hexdigest()[:16]
@@ -346,6 +372,51 @@ class Notes:
         result = {"text": text, "finish": finish}
         path.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
         return result
+
+    def fix_english(self, text, source):
+        """Send each sentence with an English word between Chinese through FIX (see there).
+        Words found in code, in the source or the text, are names and are left alone."""
+        code = "\n".join(re.findall(r"```.*?```", f"{source}\n{text}", flags=re.S)
+                         + _CODE_SPAN.findall(f"{source}\n{text}"))
+        skip = _KEYWORDS | {w.lower() for w in re.findall(r"[A-Za-z_]\w*", code)}
+        out, fence = [], False
+        for line in text.split("\n"):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+                out.append(line)
+            elif fence:
+                out.append(line)
+            else:
+                out.append("".join(self._fix_sentence(s, source, skip)
+                                   for s in re.split(r"(?<=[。！？])", line)))
+        return "\n".join(out)
+
+    def _fix_sentence(self, sentence, source, skip):
+        words = sorted({w for w in _LEAK.findall(_CODE_SPAN.sub("`", sentence))
+                        if w.lower() not in skip and w.lower() not in self.kept})
+        if not words:
+            return sentence
+        # Markdown list / quote markers and surrounding spaces stay out of the model's hands.
+        prefix = re.match(r"\s*(?:(?:[-*+>]|\d+\.)\s+)*", sentence).group(0)
+        core = sentence[len(prefix):].rstrip()
+        suffix = sentence[len(prefix) + len(core):]
+        english = [s.strip()[:500] for s in re.split(r"(?<=[.!?])\s+", source)
+                   if any(re.search(rf"\b{re.escape(w)}", s, re.I) for w in words)][:3]   # "pragma" finds "pragmas"
+        r = self._cached_call("fix", FIX.format(
+            words="、".join(words), sentence=core,
+            source="对应的英文原文：\n" + "\n".join(english) + "\n\n" if english else ""))
+        fixed = r["text"].strip().strip('"“”「」')
+        # One line of about the same length and no more sentences, or the model did something
+        # other than asked: given an English passage, it once translated the next sentence too.
+        ends = lambda t: len(re.findall(r"[。！？]", t))
+        if (r["finish"] != "stop" or "\n" in fixed or ends(fixed) > ends(core)
+                or not 0.5 * len(core) <= len(fixed) <= 1.2 * len(core) + 10):
+            self.fixes += ["failed"] * len(words)
+            return sentence
+        kept = {w for w in words if re.search(rf"(?<![A-Za-z]){re.escape(w)}(?![A-Za-z])", fixed)}
+        self.kept |= {w.lower() for w in kept}
+        self.fixes += ["kept"] * len(kept) + ["translated"] * (len(words) - len(kept))
+        return prefix + fixed + suffix
 
     def figure_code(self, pages, log):
         """Code listings that are pictures (common in books): render and transcribe them."""
@@ -388,7 +459,7 @@ class Notes:
         if r["finish"] == "length" and len(pages) > 1:
             half = len(pages) // 2
             return self.piece(chapter, pages[:half]) + self.piece(chapter, pages[half:])
-        body, notes = _split_explanation(r["text"])
+        body, notes = (self.fix_english(t, source) for t in _split_explanation(r["text"]))
         if r["finish"] == "length":
             body += "\n\n*（这一页的输出过长，被截断了。）*"
         elif r["finish"] == "repeat":
@@ -400,6 +471,7 @@ class Notes:
         pages = list(range(chapter["start"] + 1, chapter["end"] + 2))
         self.figure_code(pages, log)
         groups = chunks(pages, self.texts)
+        self.fixes = []
         t0 = time.time()
         results = [None] * len(groups)
         with cf.ThreadPoolExecutor(self.parallel) as pool:
@@ -420,8 +492,12 @@ class Notes:
         # A chapter guide for a page or two (title page, dedication, ...) only makes the model
         # pad it with generic talk about the whole book, so short parts get none.
         if self.mode == "translate" and notes and chapter["tokens"] >= MIN_SUMMARY_TOKENS:
-            summary = self._cached_call("summary", SUMMARY.format(
-                book=self.pdf.stem, chapter=chapter["short"], terms=self.terms, text=notes))["text"]
+            summary = self.fix_english(self._cached_call("summary", SUMMARY.format(
+                book=self.pdf.stem, chapter=chapter["short"], terms=self.terms, text=notes))["text"], notes)
+        if self.fixes:
+            n = {k: self.fixes.count(k) for k in ("translated", "kept", "failed")}
+            log(f"  夹带的英文单词：{n['translated']} 处译成中文，{n['kept']} 处保留（变量名、术语等）"
+                + (f"，{n['failed']} 处修正结果不合格、保持原样" if n["failed"] else ""))
 
         lines = [f"# {chapter['short']}", "",
                  f"> 来源：{self.pdf.name}，PDF 第 {page_label(pages)} 页。"
