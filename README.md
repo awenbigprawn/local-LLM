@@ -24,12 +24,13 @@ local-LLM/
 ├── scripts/
 │   ├── build_llama_cpp.sh     # 编译 llama.cpp（CUDA）
 │   ├── download_model.sh      # 下载 GGUF 权重，可选量化等级
-│   ├── serve.sh               # 启动 API 服务器 + 网页聊天界面
+│   ├── serve.sh               # 启动 API 服务器 + 网页聊天界面（--router：多模型，按请求切换）
 │   ├── chat.sh                # 终端交互聊天（自动启动服务器）
 │   ├── chat.py                # 终端聊天客户端（prompt_toolkit，中文编辑正常）
 │   ├── claude-local.sh        # 用 Claude Code 的界面跑本地模型（隔离配置）
 │   ├── mcp_server.py          # 把 PDF/联网工具以 MCP 形式提供给 Claude Code
 │   ├── services.sh            # chat.sh 和 claude-local.sh 共用：按需启动/停止服务
+│   ├── llama_api.py           # 各脚本共用：查服务器当前运行的是哪个模型
 │   ├── pdf2md.py              # PDF → Markdown、按章节拆分（chat.py 也用它）
 │   ├── study_notes.py         # 整本书逐章翻译 + 讲解，生成中文学习笔记
 │   ├── library.py             # 模型可调用的只读 PDF 工具（列出/打开/搜索/阅读）
@@ -80,7 +81,7 @@ mkdir -p library                              # 放你自己的 PDF（不入库�
 | 读入长文本 | 约 620 tok/s | 约 1600 tok/s |
 | 占用 | 显存约 11 GB，内存约 25 GB | 显存约 10 GB |
 
-速度都是在这台笔记本上实测的（2026-12-07）。切换：改 `config.env` 里的 `MODEL`；只用一次可以加在命令前面，如 `MODEL=qwen3.5-9b scripts/chat.sh`。已在运行的服务器要先关掉，新模型才会生效。
+速度都是在这台笔记本上实测的（2026-12-07）。切换：在 `claude-local.sh` 里直接用 `/model`（见"用 Claude Code 的界面"）。其他方式启动时，改 `config.env` 里的 `MODEL`；只用一次可以加在命令前面，如 `MODEL=qwen3.5-9b scripts/chat.sh`。已在运行的服务器要先关掉（`pkill -x llama-server`），新模型才会生效。
 
 **Qwen4 的三层存放**（`config.env` 里的 `MODEL_ARGS`）：
 
@@ -140,7 +141,14 @@ scripts/claude-local.sh --readonly  # 只能读文件和用 PDF/联网工具
 scripts/claude-local.sh -c          # 继续上一次的对话（其他 claude 参数同样可用）
 ```
 
-界面、斜杠命令、`/context`、`/compact`、按 Esc 打断等都和平时的 Claude Code 一样，只是背后换成了本地模型（`config.env` 里选的那个）。
+界面、斜杠命令、`/context`、`/compact`、按 Esc 打断等都和平时的 Claude Code 一样，只是背后换成了本地模型。
+
+**切换模型**：启动时用 `config.env` 里的 `MODEL`（默认 Qwen4-35B-A3B），对话中输入 `/model` 可以在已下载的模型之间切换（列表来自 `config.env` 的 `MODELS`），也可以直接输入 `/model Qwen3.5-9B` 或 `/model Qwen4-35B-A3B`。
+
+- 换模型时服务器卸载当前模型、加载另一个，实测约 5–7 秒（模型文件已在系统缓存里；刚开机后第一次会慢一些）。显存只放得下一个，所以同一时间只运行一个模型
+- 对话已经有内容时，Claude Code 会先问一句"Switch model?"，确认即可。切换后新模型会重新读一遍整个对话
+- 原理：`claude-local.sh` 用 `scripts/serve.sh --router` 启动 llama.cpp 的路由模式，一个端口后面挂多个模型，按请求里的模型名加载对应的那个。Claude Code 的"会话标题"后台请求已关闭（`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`），否则它固定发给启动时的模型，每次切换后都会把模型换回去
+- 如果启动前已经有一个普通的单模型服务器在运行（比如 `chat.sh` 或 `serve.sh` 开的），`claude-local.sh` 会直接用它并提示 `/model` 无法切换；先 `pkill -x llama-server` 再启动即可
 llama.cpp 的服务器原生支持 Anthropic 的 Messages API（`/v1/messages`），所以不需要中间转换。
 可以在任何目录运行，方便起见可以在 `~/.bashrc` 里加一个别名：`alias qwen=~/funny-projects/local-LLM/scripts/claude-local.sh`。
 

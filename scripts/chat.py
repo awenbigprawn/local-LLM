@@ -30,6 +30,7 @@ from prompt_toolkit.key_binding import KeyBindings
 
 import library
 import web
+from llama_api import props_url, server_model
 from library import Library, short_path
 from web import Web
 
@@ -63,13 +64,16 @@ def api(url, path, body=None):
 
 
 def count_tokens(url, text):
-    return len(api(url, "/tokenize", {"content": text})["tokens"]) if text else 0
+    if not text:
+        return 0
+    return len(api(url, "/tokenize", {"content": text, "model": server_model(url)})["tokens"])
 
 
 def stream_chat(url, messages, thinking, tools=None):
     """POST a streaming chat request. Yields ('reasoning'|'content', text),
     ('tool_call', partial-call-dict) and finally ('timings', dict)."""
     body = {
+        "model": server_model(url),
         "messages": messages,
         "stream": True,
         "chat_template_kwargs": {"enable_thinking": thinking},
@@ -169,9 +173,10 @@ class Chat:
         self.messages = []
         self.pending = []  # [(label, text)] documents to send with the next user message
         self.pos = None  # 0-based index of the last section loaded by hand
-        props = api(url, "/props")
+        with urllib.request.urlopen(props_url(url), timeout=10) as r:
+            props = json.load(r)
         self.n_ctx = props.get("default_generation_settings", {}).get("n_ctx") or props.get("n_ctx")
-        self.model_name = props.get("model_alias") or "本地模型"
+        self.model_name = server_model(url)
         # Size of one chapter file: ~40% of the usable context, so the current part, part of
         # the previous one and the discussion fit together. 64K context -> 20K per part.
         self.chapter_tokens = min(20000, int((self.n_ctx - ANSWER_RESERVE) * 0.4))

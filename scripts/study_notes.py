@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import library  # noqa: E402
 import pdf2md  # noqa: E402
+from llama_api import server_model  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTES_DIR = ROOT / "notes"
@@ -117,12 +118,6 @@ def health(url):
         return False
 
 
-def model_name(url):
-    """The model the server runs (its --alias, from config.env's MODEL_NAME)."""
-    with urllib.request.urlopen(f"{url}/props", timeout=10) as r:
-        return json.load(r).get("model_alias") or "local-model"
-
-
 def start_server(url):
     """Start scripts/serve.sh if needed; return the process to stop later (or None)."""
     if health(url):
@@ -148,6 +143,7 @@ def complete(url, prompt):
     is cut back to before the repetition and reported with finish_reason "repeat".
     """
     body = {
+        "model": server_model(url),
         "stream": True,
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
         "max_tokens": MAX_OUTPUT,
@@ -180,6 +176,7 @@ def read_code(url, png):
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}},
             {"type": "text", "text": FIGURE}]}],
+        "model": server_model(url),
         "max_tokens": 4096, "temperature": 0.0,
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -269,7 +266,7 @@ class Notes:
         self.pdf, self.index, self.url, self.mode = pdf, index, url, mode
         self.parallel, self.out_dir, self.force = parallel, out_dir, force
         self.texts = library.book_page_texts(index["dir"])
-        self.model = model_name(url)
+        self.model = server_model(url)
         key = hashlib.sha1(str(pdf).encode()).hexdigest()[:8]
         self.cache = CACHE_DIR / pdf2md._safe_name(self.model, 40) / f"{pdf.stem[:40]}-{key}"
         self.cache.mkdir(parents=True, exist_ok=True)

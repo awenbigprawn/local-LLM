@@ -15,10 +15,12 @@ stop_services() {
 }
 trap stop_services EXIT
 
+# Arguments go to serve.sh (claude-local.sh passes --router). A server that is already
+# running is used as it is.
 ensure_llama_server() {
     curl -sf "$URL/health" >/dev/null && return
     echo "Starting llama-server (log: logs/server.log) ..."
-    "$SVC_ROOT/scripts/serve.sh" >"$SVC_ROOT/logs/server.log" 2>&1 &
+    "$SVC_ROOT/scripts/serve.sh" "$@" >"$SVC_ROOT/logs/server.log" 2>&1 &
     SERVER_PID=$!
     until curl -sf "$URL/health" >/dev/null; do
         kill -0 "$SERVER_PID" 2>/dev/null || { echo "Server failed to start; see logs/server.log" >&2; exit 1; }

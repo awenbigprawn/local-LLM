@@ -75,6 +75,8 @@ _tune_onnxruntime()
 import pymupdf  # noqa: E402
 import pymupdf4llm  # noqa: E402
 
+from llama_api import props_url, server_model  # noqa: E402
+
 
 # ---------------------------------------------------------------- helpers
 
@@ -118,7 +120,7 @@ def estimate_tokens(text):
 def token_counter(url):
     """Exact counts from the server's tokenizer when it is running, else estimate_tokens."""
     def exact(text):
-        req = urllib.request.Request(f"{url}/tokenize", json.dumps({"content": text}).encode(),
+        req = urllib.request.Request(f"{url}/tokenize", json.dumps({"content": text, "model": server_model(url)}).encode(),
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=60) as r:
             return len(json.load(r)["tokens"])
@@ -163,7 +165,7 @@ def extract_pages(pdf_path, pages):
 
 def server_has_vision(url):
     try:
-        with urllib.request.urlopen(f"{url}/props", timeout=2) as r:
+        with urllib.request.urlopen(props_url(url), timeout=10) as r:
             return bool(json.load(r).get("modalities", {}).get("vision"))
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -172,6 +174,7 @@ def server_has_vision(url):
 def ocr_page(page, url):
     png = page.get_pixmap(dpi=OCR_DPI).tobytes("png")
     body = {
+        "model": server_model(url),
         "temperature": 0.1,
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [{"role": "user", "content": [
